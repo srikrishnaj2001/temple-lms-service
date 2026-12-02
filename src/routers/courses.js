@@ -1,5 +1,7 @@
 const express = require('express');
 const coursesService = require('../services/courses');
+const certificateService = require('../services/certificate');
+const { User } = require('../../models');
 const { checkUserEmail } = require('../middlewares/authMiddleware');
 
 const coursesRouter = express.Router();
@@ -72,6 +74,49 @@ coursesRouter.get('/:courseId/library',checkUserEmail, async(req, res) => {
         error: error.message
       });
     }
+  }
+});
+
+// GET /v1/courses/:courseId/certificate
+// The completion certificate as a PDF, for learners whose app has no server
+// of its own (the mobile app). Same layout and rules as the website's
+// /api/certificate/[courseId]: every lesson completed and the course final
+// assessment submitted. Fails closed.
+coursesRouter.get('/:courseId/certificate', checkUserEmail, async (req, res) => {
+  const { courseId } = req.params;
+  if (!/^\d+$/.test(courseId)) {
+    return res.status(400).json({ error: 'Invalid course' });
+  }
+
+  let user;
+  let eligibility;
+  try {
+    user = await User.findOne({ where: { email: User.normalizeEmail(req.userEmail) } });
+    if (!user) return res.status(404).json({ error: 'Course not found' });
+    eligibility = await certificateService.checkCertificateEligibility(user.id, Number(courseId));
+  } catch {
+    return res.status(503).json({ error: 'Unable to verify your course progress. Please try again.' });
+  }
+  if (!eligibility.ok) {
+    return res.status(eligibility.status).json({ error: eligibility.error });
+  }
+
+  try {
+    const pdfBytes = await certificateService.createCertificate({
+      name: user.displayName || user.name || 'Learner',
+      courseTitle: eligibility.courseTitle,
+    });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="certificate-${courseId}.pdf"`,
+      'Cache-Control': 'private, no-store',
+    });
+    return res.status(200).send(Buffer.from(pdfBytes));
+  } catch (error) {
+    const isTextError = error instanceof certificateService.CertificateTextError;
+    return res.status(isTextError ? 422 : 503).json({
+      error: isTextError ? error.message : 'Unable to generate your certificate. Please try again.',
+    });
   }
 });
 
