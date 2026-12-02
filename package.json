@@ -27,6 +27,7 @@
     "@adminjs/express": "^5.0.1",
     "@adminjs/sequelize": "^3.0.0",
     "@aws-sdk/client-s3": "^3.1068.0",
+    "@clerk/backend": "^3.34.0",
     "adminjs": "^6.8.7",
     "axios": "^1.13.2",
     "compression": "^1.8.1",
