@@ -20,6 +20,10 @@ module.exports = {
       record = await models[collection].findByPk(id);
       if (!record) throw new Error('Content not found');
       if (collection === 'audios' && !(payload.externalAudioId === undefined ? record.externalAudioId : payload.externalAudioId) && !(payload.url === undefined ? record.url : payload.url)) throw new Error('A Gumlet asset ID or audio URL is required');
+      // New Gumlet asset → the old transcript is for a different recording.
+      if (collection === 'audios' && payload.externalAudioId !== undefined && payload.externalAudioId !== record.externalAudioId && payload.transcript === undefined) {
+        payload.transcript = null;
+      }
       await record.update(payload);
     } else {
       if (!payload.title || (collection === 'audios' ? !payload.url && !payload.externalAudioId : !payload.body)) throw new Error('Title and content are required');

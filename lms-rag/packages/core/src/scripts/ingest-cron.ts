@@ -2,9 +2,10 @@
  * Auto-ingest cron entry point (CLI).
  *
  * A thin wrapper around `runIngest` from ingest-lms-content that adds:
- *   - Postgres session advisory lock so overlapping runs cannot corrupt
- *     each other. If the lock is held, exit 0 (benign skip) — cron
- *     platforms treat non-zero as an incident, we don't want to page.
+ *   - A transaction-scoped Postgres advisory lock (plus an in-process flag)
+ *     so overlapping runs cannot corrupt each other. If the lock is held,
+ *     exit 0 (benign skip) — cron platforms treat non-zero as an incident,
+ *     we don't want to page.
  *   - Single-line JSON summary at the end so Render / Railway log
  *     filters can chart "new courses per hour" easily.
  *
@@ -29,38 +30,53 @@ export const INGEST_CRON_LOCK_KEY = 728461073
 export interface IngestCronResult {
   status: 'ok' | 'skipped' | 'error'
   durationMs: number
+  /** why a run was skipped: this process is already running one, or another
+   *  process holds the advisory lock */
+  reason?: 'in-progress' | 'lock-held'
   summary?: IngestSummary
   error?: string
 }
 
+/** True while this process is running an ingest. */
+let running = false
+
 /**
- * Run the ingest once, guarded by a Postgres advisory lock so overlapping
- * calls (from cron misfires or slow runs) can't step on each other.
+ * Run the ingest once, guarded so overlapping calls (cron misfires, slow
+ * runs, a CLI run alongside the server) can't step on each other.
+ *
+ * The lock is transaction-scoped (pg_try_advisory_xact_lock), like the
+ * reading-library cron. The old session lock was taken on one pooled
+ * connection and released on whichever connection the pool handed out next,
+ * so the unlock could miss and leave the lock held by an idle connection —
+ * every later tick then skipped silently and new courses were never indexed.
+ * A transaction lock is tied to the transaction and always released with it.
+ *
  * Does NOT close the DB connection — long-lived callers (the in-process
  * scheduler) want the connection pool kept warm across ticks.
  */
 export async function runIngestWithLock(): Promise<IngestCronResult> {
-  const sql = rawSql()
   const startedAt = Date.now()
-
-  const lockRows = (await sql`
-    SELECT pg_try_advisory_lock(${INGEST_CRON_LOCK_KEY}) AS acquired
-  `) as unknown as Array<{ acquired: boolean }>
-  const acquired = lockRows[0]?.acquired ?? false
-
-  if (!acquired) {
-    return { status: 'skipped', durationMs: Date.now() - startedAt }
-  }
-
+  if (running) return { status: 'skipped', reason: 'in-progress', durationMs: 0 }
+  running = true
+  const sql = rawSql()
   try {
-    const summary = await runIngest({
-      skipVideos: false,
-      skipModules: false,
-      skipCourses: false,
-      courseFilter: null,
-      dryRun: false,
+    return await sql.begin(async (tx) => {
+      const rows = (await tx`
+        SELECT pg_try_advisory_xact_lock(${INGEST_CRON_LOCK_KEY}) AS acquired
+      `) as unknown as Array<{ acquired: boolean }>
+      if (!rows[0]?.acquired) {
+        return { status: 'skipped' as const, reason: 'lock-held' as const, durationMs: Date.now() - startedAt }
+      }
+      const summary = await runIngest({
+        skipVideos: false,
+        skipModules: false,
+        skipCourses: false,
+        skipLessons: false,
+        courseFilter: null,
+        dryRun: false,
+      })
+      return { status: 'ok' as const, durationMs: Date.now() - startedAt, summary }
     })
-    return { status: 'ok', durationMs: Date.now() - startedAt, summary }
   } catch (err) {
     return {
       status: 'error',
@@ -68,8 +84,17 @@ export async function runIngestWithLock(): Promise<IngestCronResult> {
       error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
     }
   } finally {
-    await sql`SELECT pg_advisory_unlock(${INGEST_CRON_LOCK_KEY})`
+    running = false
   }
+}
+
+/** True when a run changed what AI Guru can find (new, edited or removed content). */
+export function ingestChangedIndex(summary: IngestSummary | undefined): boolean {
+  if (!summary) return false
+  return (
+    summary.courses.ingested + summary.modules.ingested + summary.videos.ingested + summary.lessons.ingested > 0 ||
+    summary.removed > 0
+  )
 }
 
 async function main(): Promise<void> {
@@ -79,8 +104,8 @@ async function main(): Promise<void> {
     console.log(
       JSON.stringify({
         event: 'ingest-cron.skipped',
-        reason: 'lock-held',
-        note: 'previous run still in flight',
+        reason: result.reason,
+        note: 'another ingest run is still in flight',
       }),
     )
     await rawSql().end()

@@ -5,6 +5,7 @@ const app = require('./app');
 const { sequelize } = require('../models');
 const { startRagProcess, stopRagProcess } = require('./ragProcess');
 const { startKeepAlive } = require('./keepAlive');
+const { startContentTextSweep } = require('./services/contentTextSweep');
 const { runMigrations } = require('./migrate');
 
 const PORT = process.env.PORT || 8006;
@@ -43,6 +44,9 @@ function abortOnMigrationFailure(err) {
 if (cluster.isMaster) {
   startRagProcess();
   startKeepAlive();
+  // Retries missing video/audio transcripts and PDF text so AI Guru can
+  // answer from every lesson (see services/contentTextSweep.js).
+  startContentTextSweep();
 }
 
 // Cluster for production scalability

@@ -42,6 +42,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test src/chunking/chunker.test.ts src/embeddings/gemini.test.ts src/scripts/ingest-lms-content.test.ts",
     "ingest": "tsx src/scripts/ingest.ts",
     "ingest:cron": "tsx src/scripts/ingest-cron.ts",
     "ingest:library": "tsx src/scripts/ingest-reading-library.ts",
