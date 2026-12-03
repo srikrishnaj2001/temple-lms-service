@@ -206,6 +206,11 @@ const { adminQuizRouter, learnerQuizRouter } = require('./routers/quizRoutes');
 app.use('/api', adminQuizRouter);
 app.use('/v1', learnerQuizRouter);
 
+// "Report this answer" on AI Guru (learner POST; admin list/review behind requireAdmin).
+const { learnerAiReportsRouter, adminAiReportsRouter } = require('./routers/aiReports');
+app.use('/v1', learnerAiReportsRouter);
+app.use('/api', adminAiReportsRouter);
+
 const announcementsRouter = require('./routers/announcements');
 app.use('/api/announcements', announcementsRouter);
 
