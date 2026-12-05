@@ -8,6 +8,7 @@ const { ipKeyGenerator } = require('express-rate-limit');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const { sequelize } = require('../models');
 const coursesRouter = require('./routers/courses');
+const { createRagGuard, createRagLimiter } = require('./middlewares/ragAuth');
 
 const app = express();
 
@@ -85,6 +86,11 @@ app.use(cors({
 // through untouched, and it's mounted before compression specifically so
 // streamed /rag/ask responses never get gzip-buffered.
 const RAG_INTERNAL_PORT = process.env.RAG_INTERNAL_PORT || 3100;
+// Sets a verified learner identity for lms-rag when AUTH_MODE asks for it,
+// and checks the voice tool's secret (see middlewares/ragAuth.js).
+app.use('/rag', createRagGuard());
+const ragLimiter = createRagLimiter();
+if (ragLimiter) app.use('/rag', ragLimiter);
 app.use('/rag', createProxyMiddleware({
   target: `http://127.0.0.1:${RAG_INTERNAL_PORT}`,
   changeOrigin: true,
@@ -145,7 +151,8 @@ app.use((req, res, next) => {
   const start = Date.now();
   res.on('finish', () => {
     const duration = Date.now() - start;
-    console.log(`${req.method} ${req.path} ${res.statusCode} ${duration}ms`);
+    const via = req.authVia ? ` via:${req.authVia}` : '';
+    console.log(`${req.method} ${req.path} ${res.statusCode} ${duration}ms${via}`);
   });
   next();
 });
