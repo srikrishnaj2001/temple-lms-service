@@ -17,17 +17,27 @@ apiRouter.post('/lesson-summary', async (req, res) => {
   } catch (error) { res.status(400).json({ success: false, error: error.message }); }
 });
 
+// Background: pull the Gumlet transcript for a saved audio lesson so AI Guru
+// can answer from what is said in it. Skips itself when there is nothing to
+// fetch; the content-text sweep retries while Gumlet is still transcribing.
+function fetchAudioTranscript(collection, result) {
+  if (collection === 'audios' && result?.data?.id && result.data.externalAudioId) {
+    require('../services/gumletTranscriptService').fetchAudioInBackground(result.data.id);
+  }
+  return result;
+}
+
 for (const collection of ['audios', 'reads']) {
   apiRouter.get(`/${collection}`, async (req, res) => {
     try { res.json(await libraryAssets.list(collection, req.query)); }
     catch (error) { res.status(400).json({ success: false, error: error.message }); }
   });
   apiRouter.post(`/${collection}`, async (req, res) => {
-    try { res.status(201).json(await libraryAssets.save(collection, null, req.body)); }
+    try { res.status(201).json(fetchAudioTranscript(collection, await libraryAssets.save(collection, null, req.body))); }
     catch (error) { res.status(400).json({ success: false, error: error.message }); }
   });
   apiRouter.put(`/${collection}/:id`, async (req, res) => {
-    try { res.json(await libraryAssets.save(collection, req.params.id, req.body)); }
+    try { res.json(fetchAudioTranscript(collection, await libraryAssets.save(collection, req.params.id, req.body))); }
     catch (error) { res.status(400).json({ success: false, error: error.message }); }
   });
   apiRouter.delete(`/${collection}/:id`, async (req, res) => {
@@ -798,20 +808,10 @@ apiRouter.put('/resources/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const result = await adminService.updateResource(parseInt(id), req.body);
-    // If the admin changed the URL (new PDF file), re-extract. Idempotent
-    // service will skip if text was already extracted and URL hasn't changed —
-    // we force on URL-containing updates to catch replacements.
+    // A new file clears the old extracted text (adminService.updateResource),
+    // so this re-extracts after a replacement and is a no-op otherwise.
     if (result.success && result.data?.id && result.data?.type === 'PDF' && result.data?.url) {
-      const urlChanged = req.body.url && req.body.url !== result.data.url
-        ? false  // service will see the DB url and re-extract when needed
-        : false;
-      // Always trigger — the service's own idempotency check (extracted_text
-      // already present) prevents duplicate work on no-op updates.
-      require('../services/pdfExtractService').extractInBackground(
-        result.data.id,
-        result.data.url,
-        { force: urlChanged },
-      );
+      require('../services/pdfExtractService').extractInBackground(result.data.id, result.data.url);
     }
     const statusCode = result.success ? 200 : 404;
     res.status(statusCode).json(result);

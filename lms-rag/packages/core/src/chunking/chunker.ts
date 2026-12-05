@@ -27,11 +27,18 @@ interface Block {
 
 /**
  * Structural chunker.
- * Atomic-unit rule: never split a table or list mid-item. Headings become
- * the boundary; paragraphs are the granularity. Target ~425 tokens per
- * chunk; oversized atomic blocks (a giant table) are emitted as a single
- * chunk and asserted below MAX_INPUT_TOKENS - 128 (margin vs the 2048 hard
- * cap) so the embed API never sees a 400.
+ * Headings become the boundary; paragraphs are the granularity. Target ~425
+ * tokens per chunk. Tables and lists stay whole when they fit in one chunk.
+ *
+ * Blocks bigger than the target are split instead of failing the document:
+ * video/audio transcripts and PDF text usually arrive as one huge
+ * "paragraph" (single newlines, no blank lines), and one such lesson used to
+ * throw and stop the whole ingest run. Oversized paragraphs are cut at line,
+ * then sentence, then word boundaries, with a short overlap between pieces so
+ * a sentence on a boundary keeps its context. Oversized tables repeat their
+ * header row in every piece; oversized lists split between items.
+ * Every chunk is still asserted below MAX_INPUT_TOKENS - 128 (margin vs the
+ * 2048 hard cap) so the embed API never sees a 400.
  */
 export function chunkDocument(doc: SourceDoc): Chunk[] {
   const targetTokens = config().CHUNK_TARGET_TOKENS
@@ -77,11 +84,30 @@ export function chunkDocument(doc: SourceDoc): Chunk[] {
       continue
     }
     const blockTokens = countTokens(block.text)
-    // atomic blocks (table, list) never split
+    // Tables and lists stay whole while they fit in one embed call.
     if (block.kind === 'table' || block.kind === 'list') {
+      if (blockTokens > maxAtomic) {
+        flush()
+        for (const piece of splitAtomicBlock(block, targetTokens)) {
+          buffer.push({ kind: block.kind, text: piece })
+          bufferTokens = countTokens(piece)
+          flush()
+        }
+        continue
+      }
       if (bufferTokens + blockTokens > targetTokens && buffer.length > 0) flush()
       buffer.push(block)
       bufferTokens += blockTokens
+      continue
+    }
+    // A paragraph bigger than one chunk becomes its own run of chunks.
+    if (blockTokens > targetTokens) {
+      flush()
+      for (const piece of splitOversized(block.text, targetTokens, overlapTokens(targetTokens))) {
+        buffer.push({ kind: 'paragraph', text: piece })
+        bufferTokens = countTokens(piece)
+        flush()
+      }
       continue
     }
     // paragraphs: split greedily on target
@@ -93,6 +119,143 @@ export function chunkDocument(doc: SourceDoc): Chunk[] {
   }
   flush()
   return chunks
+}
+
+// --- oversized-block splitting ---------------------------------------------
+
+/** Tokens of trailing text repeated at the start of the next piece. */
+function overlapTokens(targetTokens: number): number {
+  return Math.min(64, Math.floor(targetTokens * 0.15))
+}
+
+interface Atom {
+  text: string
+  /** separator placed before this atom when it follows another one */
+  sep: string
+  tokens: number
+}
+
+/**
+ * Break text into atoms no bigger than `limit` tokens: lines first, then
+ * sentences, then runs of words, and as a last resort raw character slices
+ * (for text with no whitespace at all).
+ */
+function toAtoms(text: string, limit: number, sep: string): Atom[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  const tokens = countTokens(trimmed)
+  if (tokens <= limit) return [{ text: trimmed, sep, tokens }]
+
+  const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean)
+  if (lines.length > 1) return lines.flatMap((l, i) => toAtoms(l, limit, i === 0 ? sep : '\n'))
+
+  const sentences = trimmed.split(/(?<=[.!?\u0964\u0965])\s+/).filter(Boolean)
+  if (sentences.length > 1) return sentences.flatMap((s, i) => toAtoms(s, limit, i === 0 ? sep : ' '))
+
+  const words = trimmed.split(/\s+/).filter(Boolean)
+  if (words.length > 1) {
+    const out: Atom[] = []
+    let current: string[] = []
+    let currentTokens = 0
+    for (const w of words) {
+      const wt = countTokens(` ${w}`)
+      if (current.length > 0 && currentTokens + wt > limit) {
+        out.push({ text: current.join(' '), sep: out.length === 0 ? sep : ' ', tokens: currentTokens })
+        current = []
+        currentTokens = 0
+      }
+      // A single "word" longer than the limit is sliced on its own.
+      if (wt > limit) {
+        for (const a of toAtoms(w, limit, out.length === 0 && current.length === 0 ? sep : ' ')) out.push(a)
+        continue
+      }
+      current.push(w)
+      currentTokens += wt
+    }
+    if (current.length > 0) out.push({ text: current.join(' '), sep: out.length === 0 ? sep : ' ', tokens: currentTokens })
+    return out
+  }
+
+  // No whitespace at all: slice by characters (about 3 chars per token).
+  const out: Atom[] = []
+  const step = Math.max(1, limit * 3)
+  for (let i = 0; i < trimmed.length; i += step) {
+    const slice = trimmed.slice(i, i + step)
+    out.push({ text: slice, sep: i === 0 ? sep : '', tokens: countTokens(slice) })
+  }
+  return out
+}
+
+/**
+ * Split one oversized block of prose into pieces of at most `limit` tokens.
+ * Consecutive pieces share up to `overlap` tokens of trailing atoms.
+ * Exported for tests.
+ */
+export function splitOversized(text: string, limit: number, overlap = 0): string[] {
+  const atoms = toAtoms(text, limit, '')
+  const pieces: string[] = []
+  let current: Atom[] = []
+  let currentTokens = 0
+  const render = (as: Atom[]) => as.map((a, i) => (i === 0 ? a.text : a.sep + a.text)).join('')
+
+  for (const atom of atoms) {
+    if (current.length > 0 && currentTokens + atom.tokens > limit) {
+      pieces.push(render(current))
+      // carry a short tail into the next piece for context
+      const tail: Atom[] = []
+      let tailTokens = 0
+      for (let i = current.length - 1; i >= 0; i--) {
+        const a = current[i]!
+        if (tailTokens + a.tokens > overlap || tailTokens + a.tokens + atom.tokens > limit) break
+        tail.unshift(a)
+        tailTokens += a.tokens
+      }
+      // never carry the whole previous piece, or nothing advances
+      current = tail.length < current.length ? tail : []
+      currentTokens = current === tail ? tailTokens : 0
+    }
+    current.push(atom)
+    currentTokens += atom.tokens
+  }
+  if (current.length > 0) pieces.push(render(current))
+  return pieces.filter((p) => p.trim().length > 0)
+}
+
+/**
+ * Split a table or list too big for one embed call. Tables keep their header
+ * and separator rows at the top of every piece so each chunk still reads as
+ * a table; lists split between items. Exported for tests.
+ */
+export function splitAtomicBlock(block: { kind: string; text: string }, limit: number): string[] {
+  const lines = block.text.split('\n')
+  const header = block.kind === 'table' ? lines.slice(0, 2) : []
+  const rows = block.kind === 'table' ? lines.slice(2) : lines
+  const headerText = header.join('\n')
+  const headerTokens = header.length ? countTokens(headerText) : 0
+  const budget = Math.max(32, limit - headerTokens)
+
+  const pieces: string[] = []
+  let current: string[] = []
+  let currentTokens = 0
+  const push = () => {
+    if (current.length === 0) return
+    pieces.push(header.length ? `${headerText}\n${current.join('\n')}` : current.join('\n'))
+    current = []
+    currentTokens = 0
+  }
+  for (const row of rows) {
+    const rt = countTokens(row)
+    if (rt > budget) {
+      push()
+      for (const p of splitOversized(row, budget)) pieces.push(header.length ? `${headerText}\n${p}` : p)
+      continue
+    }
+    if (current.length > 0 && currentTokens + rt > budget) push()
+    current.push(row)
+    currentTokens += rt
+  }
+  push()
+  return pieces
 }
 
 // --- block parser -----------------------------------------------------------

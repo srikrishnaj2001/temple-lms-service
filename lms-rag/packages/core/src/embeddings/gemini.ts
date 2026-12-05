@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai'
 import { withRetry } from '../llm/client.js'
 import { MODELS } from '../llm/models.js'
 import { config } from '../config.js'
+import { countTokens } from '../chunking/tokens.js'
 import { contentHash, getCached, putCached } from './cache.js'
 
 /**
@@ -49,6 +50,7 @@ export interface EmbedOptions {
  * for concurrent ops (rewrites during eval, video correction, etc.).
  * ~1200ms between batches ≈ 50 batches/min = safely under the cap.
  * Override via GEMINI_EMBED_MIN_INTERVAL_MS in .env once billing is enabled.
+ * (The free tier also caps tokens per minute; see EMBED_TPM below.)
  */
 const MIN_EMBED_INTERVAL_MS = Number(process.env.GEMINI_EMBED_MIN_INTERVAL_MS ?? '1200')
 let lastEmbedAt = 0
@@ -57,6 +59,55 @@ async function throttleEmbed() {
   const wait = lastEmbedAt + MIN_EMBED_INTERVAL_MS - now
   if (wait > 0) await new Promise((r) => setTimeout(r, wait))
   lastEmbedAt = Date.now()
+}
+
+/**
+ * Tokens-per-minute budget for document embeds. The free tier allows 30,000
+ * embed tokens per minute per project, and one long PDF (or a batch of 100
+ * transcript chunks) is more than that in a single request, so it was
+ * refused every time and never indexed. Document batches are now capped to
+ * this budget and spread over minutes when needed.
+ *
+ * Default: 24,000 (headroom under the free cap, since our token count is an
+ * estimate) unless GEMINI_BILLING_ENABLED=true, where it is off. Set
+ * GEMINI_EMBED_TPM to override (0 = no budget).
+ */
+const EMBED_TPM = Number(
+  process.env.GEMINI_EMBED_TPM ?? (process.env.GEMINI_BILLING_ENABLED === 'true' ? '0' : '24000'),
+)
+const recentDocTokens: Array<{ at: number; tokens: number }> = []
+
+async function throttleTokens(tokens: number) {
+  if (EMBED_TPM <= 0) return
+  for (;;) {
+    const now = Date.now()
+    while (recentDocTokens.length && recentDocTokens[0]!.at <= now - 60_000) recentDocTokens.shift()
+    const used = recentDocTokens.reduce((sum, e) => sum + e.tokens, 0)
+    if (used + tokens <= EMBED_TPM || recentDocTokens.length === 0) break
+    await new Promise((r) => setTimeout(r, recentDocTokens[0]!.at + 60_000 - now + 50))
+  }
+  recentDocTokens.push({ at: Date.now(), tokens })
+}
+
+/** Group texts into request batches of at most `maxItems` and (when a token
+ *  budget is set) at most `maxTokens` tokens. Exported for tests. */
+export function planBatches<T extends { tokens: number }>(items: T[], maxItems: number, maxTokens: number): T[][] {
+  const batches: T[][] = []
+  let current: T[] = []
+  let currentTokens = 0
+  for (const item of items) {
+    const overItems = current.length >= maxItems
+    const overTokens = maxTokens > 0 && current.length > 0 && currentTokens + item.tokens > maxTokens
+    if (overItems || overTokens) {
+      batches.push(current)
+      current = []
+      currentTokens = 0
+    }
+    current.push(item)
+    currentTokens += item.tokens
+  }
+  if (current.length) batches.push(current)
+  return batches
 }
 
 export async function embed(texts: string[], opts: EmbedOptions): Promise<number[][]> {
@@ -83,8 +134,13 @@ export async function embed(texts: string[], opts: EmbedOptions): Promise<number
   }
 
   const batchSize = opts.batchSize ?? 100
-  for (let start = 0; start < uncached.length; start += batchSize) {
-    const batch = uncached.slice(start, start + batchSize)
+  // Only document (ingest) embeds wait on the token budget. Query embeds are
+  // a few dozen tokens and a learner is waiting on them; they fit in the
+  // headroom left under the provider's cap.
+  const isDocument = opts.taskType === 'RETRIEVAL_DOCUMENT'
+  const sized = uncached.map((u) => ({ ...u, tokens: isDocument && EMBED_TPM > 0 ? countTokens(u.text) : 0 }))
+  for (const batch of planBatches(sized, batchSize, isDocument ? EMBED_TPM : 0)) {
+    if (isDocument) await throttleTokens(batch.reduce((sum, b) => sum + b.tokens, 0))
     await throttleEmbed()
     const res = await withRetry(() =>
       genai().models.embedContent({
