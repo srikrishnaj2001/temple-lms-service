@@ -13,7 +13,9 @@ test('profile updates validate names and normalize the learner email', async () 
     module, require: name => name === '../../models' ? { User: {
       normalizeEmail: email => email.trim().toLowerCase(),
       findOne: async ({ where }) => { assert.equal(where.email, user.email); return user; },
-    } } : name === '../middlewares/authMiddleware' ? { checkUserEmail() {} } : require(name),
+    } } : name === '../middlewares/authMiddleware' ? { checkUserEmail() {} }
+      : name === '../services/accountDeletion' ? { deleteLearnerAccount() {}, ClerkDeletionError: class extends Error {}, DeletionUnavailableError: class extends Error {} }
+      : require(name),
   });
   const handler = module.exports.stack.find(layer => layer.route?.methods.patch).route.stack.at(-1).handle;
   async function update(body) {
