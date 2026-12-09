@@ -116,6 +116,16 @@ async function lookupEmail(userId) {
  * configured or cannot be reached.
  */
 async function verifyClerkToken(token) {
+  const session = await verifyClerkSession(token);
+  return session ? session.email : null;
+}
+
+/**
+ * Like verifyClerkToken, but also returns the Clerk user id, for actions that
+ * act on the Clerk account itself (account deletion). Returns
+ * { userId, email } or null; the email can be null if Clerk has none.
+ */
+async function verifyClerkSession(token) {
   const secretKey = process.env.CLERK_SECRET_KEY;
   const jwtKey = process.env.CLERK_JWT_KEY;
   if (!secretKey && !jwtKey) {
@@ -133,8 +143,14 @@ async function verifyClerkToken(token) {
   }
 
   if (!payload?.sub) return null;
-  if (typeof payload.email === 'string' && payload.email.trim()) return payload.email.trim();
-  return lookupEmail(payload.sub);
+  const email =
+    typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim() : await lookupEmail(payload.sub);
+  return { userId: payload.sub, email };
+}
+
+/** Drops a Clerk user's cached email, e.g. after their account is deleted. */
+function forgetClerkUser(userId) {
+  emailCache.delete(userId);
 }
 
 /**
@@ -190,6 +206,9 @@ module.exports = {
   createCheckUserEmail,
   identifyLearner,
   verifyClerkToken,
+  verifyClerkSession,
+  forgetClerkUser,
+  AuthUnavailableError,
   authMode,
   bearerToken,
 };
