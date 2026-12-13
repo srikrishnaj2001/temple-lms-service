@@ -137,6 +137,7 @@ export async function askRoute(app: FastifyInstance) {
     // cache — different pronouns mean different rewrites mean different answers.
     const opts = session.options as {
       courseIds?: number[]
+      tenantId?: string | null
       useKeyword?: boolean
       useRerank?: boolean
       escalateOnLowConfidence?: boolean
@@ -146,6 +147,7 @@ export async function askRoute(app: FastifyInstance) {
     const cKey = cacheKey({
       query: session.query,
       courseIds: opts.courseIds,
+      tenantId: opts.tenantId,
       options: opts,
     })
     const cached = hasHistory ? undefined : getCached(cKey)
@@ -283,15 +285,9 @@ export async function askRoute(app: FastifyInstance) {
         sendEvent(reply, 'validation', emptyValidation)
         sendEvent(reply, 'done', {})
         reply.raw.end()
-        // Cache so a repeated identical query is instant.
-        if (!hasHistory) {
-          putCached(cKey, {
-            retrievalEvent,
-            answerText: EMPTY_CONTEXT_ANSWER,
-            answerEvent: emptyAnswer,
-            validationEvent: emptyValidation,
-          })
-        }
+        // Not cached: "couldn't find that" can come from a slow or timed-out
+        // embed call, or from content added a minute later. The next ask
+        // should look again rather than replay the miss for half an hour.
         // Deliberately skip persistence here — the honest "I couldn't find
         // that" message isn't a real answer and would clutter chat history.
         // If the user rephrases, the retry turn gets persisted normally.

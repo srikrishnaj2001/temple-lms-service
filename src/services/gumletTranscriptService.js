@@ -1,6 +1,6 @@
 'use strict';
 
-const { Video } = require('../../models');
+const { Video, Audio } = require('../../models');
 const { getGumletAsset } = require('../utils/gumlet-assets');
 const summaryService = require('./summaryService');
 
@@ -23,8 +23,9 @@ const summaryService = require('./summaryService');
  *   - Idempotent — skips if transcript is already populated AND
  *     options.force is false (admin re-upload or re-save shouldn't
  *     re-fetch unnecessarily).
- *   - Fail-silent — a failed fetch leaves the column null; subsequent
- *     cron runs (or the backfill script) can retry. Logs for observability.
+ *   - Fail-silent — a failed fetch leaves the column null; the scheduled
+ *     content-text sweep (contentTextSweep.js) retries with backoff.
+ *   - Covers audio lessons too (`audios.transcript`), same Gumlet asset API.
  *   - Reads from Gumlet directly each call rather than relying on an
  *     in-memory cache — the API is cheap and we don't want stale fetches.
  */
@@ -55,64 +56,82 @@ async function fetchTranscriptText(externalAssetId) {
   }
 }
 
+const MODELS = {
+  video: { model: () => Video, assetField: 'externalVideoId' },
+  audio: { model: () => Audio, assetField: 'externalAudioId' },
+};
+
 /**
- * Fire-and-forget: pull the Gumlet transcript for `videoId` (whose
- * `externalVideoId` points at the Gumlet asset) and persist it to
- * `videos.transcript`. Does not throw. Caller returns to the admin
- * immediately; transcript appears a few seconds later.
+ * Pull the Gumlet transcript for one video or audio lesson and save it to
+ * its `transcript` column, where the AI Guru ingest picks it up.
  *
- * Only runs when:
- *   - The video row exists
- *   - externalVideoId is set
- *   - videos.transcript is empty / shorter than MIN_USEFUL_CHARS
- *     (unless options.force is true)
+ * Returns what happened, so the background sweep can back off:
+ *   'saved'       — transcript written
+ *   'unavailable' — Gumlet has no transcript yet (still processing, or the
+ *                   media has no speech); worth retrying later
+ *   'skipped'     — nothing to do (row gone, no asset id, already has one)
+ *
+ * @param {'video'|'audio'} kind
+ * @param {number} id - videos.id / audios.id
+ * @param {object} [options]
+ * @param {boolean} [options.force] - Re-fetch even if a transcript is set.
+ */
+async function fetchAndSave(kind, id, options = {}) {
+  const { model, assetField } = MODELS[kind];
+  const Model = model();
+  const existing = await Model.findByPk(id, { attributes: ['id', assetField, 'transcript'] });
+  if (!existing || !existing[assetField]) return 'skipped';
+  if (!options.force && existing.transcript && existing.transcript.length >= MIN_USEFUL_CHARS) return 'skipped';
+
+  const started = Date.now();
+  const assetId = existing[assetField];
+  const text = await fetchTranscriptText(assetId);
+  if (!text) return 'unavailable';
+  // Only write if the asset wasn't swapped while Gumlet was answering.
+  const [updated] = await Model.update({ transcript: text }, { where: { id, [assetField]: assetId } });
+  if (!updated) return 'skipped';
+  console.log(`[GumletTranscript] ${kind} ${id} ✓ ${text.length} chars in ${Date.now() - started}ms`);
+  return 'saved';
+}
+
+function inBackground(kind, id, options) {
+  setImmediate(async () => {
+    try {
+      const result = await fetchAndSave(kind, id, options);
+      if (result === 'unavailable') {
+        // Gumlet hasn't finished transcribing yet. The content-text sweep
+        // (contentTextSweep.js) retries on a schedule.
+        console.log(`[GumletTranscript] ${kind} ${id} — no transcript available yet from Gumlet; will retry`);
+      }
+    } catch (err) {
+      console.warn(`[GumletTranscript] ${kind} ${id} failed: ${err.message}`);
+    }
+  });
+}
+
+/**
+ * Fire-and-forget: pull the Gumlet transcript for `videoId` and persist it to
+ * `videos.transcript`. Does not throw. Caller returns to the admin
+ * immediately; the transcript appears a few seconds later, or is picked up
+ * by the scheduled sweep once Gumlet has it.
  *
  * @param {number} videoId - Local videos.id
  * @param {object} [options]
  * @param {boolean} [options.force] - Re-fetch even if transcript already set.
  */
 function fetchInBackground(videoId, options = {}) {
-  setImmediate(async () => {
-    try {
-      const existing = await Video.findByPk(videoId, {
-        attributes: ['id', 'externalVideoId', 'transcript'],
-      });
-      if (!existing) return;
-      if (!existing.externalVideoId) {
-        console.log(`[GumletTranscript] video ${videoId} skipped — no externalVideoId`);
-        return;
-      }
-      if (
-        !options.force &&
-        existing.transcript &&
-        existing.transcript.length >= MIN_USEFUL_CHARS
-      ) {
-        console.log(`[GumletTranscript] video ${videoId} already has transcript — skipping`);
-        return;
-      }
+  inBackground('video', videoId, options);
+}
 
-      const started = Date.now();
-      const text = await fetchTranscriptText(existing.externalVideoId);
-      if (!text) {
-        // Gumlet hasn't finished transcribing yet, or it's an audio-less
-        // video. The next admin save (or a backfill run) will retry.
-        console.log(
-          `[GumletTranscript] video ${videoId} — no transcript available yet from Gumlet (${Date.now() - started}ms)`,
-        );
-        return;
-      }
-      await Video.update({ transcript: text }, { where: { id: videoId } });
-      console.log(
-        `[GumletTranscript] video ${videoId} ✓ ${text.length} chars in ${Date.now() - started}ms`,
-      );
-    } catch (err) {
-      console.warn(`[GumletTranscript] video ${videoId} failed: ${err.message}`);
-    }
-  });
+/** Same as fetchInBackground, for audio lessons (`audios.transcript`). */
+function fetchAudioInBackground(audioId, options = {}) {
+  inBackground('audio', audioId, options);
 }
 
 module.exports = {
   fetchInBackground,
+  fetchAudioInBackground,
+  fetchAndSave,
   fetchTranscriptText,
   MIN_USEFUL_CHARS,
 };

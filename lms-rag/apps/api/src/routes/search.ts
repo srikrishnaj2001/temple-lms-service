@@ -68,6 +68,18 @@ interface VideoHit {
   snippet: string
   startSec: number
 }
+/** A PDF / resource, reading or audio lesson inside a course. */
+interface LessonHit {
+  /** lms-service contents.id — the lesson's place in its module */
+  contentId: number
+  lessonType: 'pdf' | 'resource' | 'reading' | 'audio'
+  courseId: number
+  courseTitle?: string
+  moduleTitle?: string
+  title: string
+  url: string
+  snippet?: string
+}
 interface LibraryHit {
   /** Synthetic stable id (hash of bookId:page or bookId:catalog). */
   id: number
@@ -200,6 +212,7 @@ export async function searchRoute(app: FastifyInstance) {
     const courses = new Map<number, CourseHit>()
     const modules = new Map<number, ModuleHit>()
     const videos = new Map<number, VideoHit>()
+    const lessons = new Map<number, LessonHit>()
     const library = new Map<number, LibraryHit>()
 
     // Chunks → derive course / module / video / library hits from sourceId patterns.
@@ -325,6 +338,33 @@ export async function searchRoute(app: FastifyInstance) {
         }
         continue
       }
+      // `resource|read|audio:${lessonId}:content:${contentId}` ingest source
+      const mLesson = /^(resource|read|audio):(\d+):content:(\d+)$/.exec(src)
+      if (mLesson) {
+        const contentId = Number(mLesson[3])
+        if (!lessons.has(contentId)) {
+          const meta = (c.sourceMetadata ?? {}) as { resourceType?: string | null }
+          const lessonType =
+            mLesson[1] === 'read'
+              ? 'reading'
+              : mLesson[1] === 'audio'
+                ? 'audio'
+                : meta.resourceType === 'PDF'
+                  ? 'pdf'
+                  : 'resource'
+          lessons.set(contentId, {
+            contentId,
+            lessonType,
+            courseId: cid,
+            courseTitle: c.courseTitle,
+            moduleTitle: c.moduleTitle,
+            title: c.sourceTitle,
+            url: `/learn/${cid}?s=${contentId}`,
+            snippet: lessonSnippet(c.text ?? ''),
+          })
+        }
+        continue
+      }
       // (reading-library case handled above the courseId guard — see top of loop)
     }
 
@@ -352,6 +392,7 @@ export async function searchRoute(app: FastifyInstance) {
     const coursesArr = [...courses.values()].slice(0, limit)
     const modulesArr = [...modules.values()].slice(0, limit)
     const videosArr = [...videos.values()].slice(0, limit)
+    const lessonsArr = [...lessons.values()].slice(0, limit)
     const libraryArr = [...library.values()].slice(0, limit)
 
     // Relevance signal: RRF alone is non-discriminative (always ~0.016 for
@@ -371,6 +412,7 @@ export async function searchRoute(app: FastifyInstance) {
       ...coursesArr.map((c) => c.title),
       ...modulesArr.map((m) => `${m.title} ${m.courseTitle ?? ''}`),
       ...videosArr.map((v) => `${v.title} ${v.courseTitle ?? ''} ${v.moduleTitle ?? ''}`),
+      ...lessonsArr.map((l) => `${l.title} ${l.courseTitle ?? ''} ${l.moduleTitle ?? ''}`),
       ...libraryArr.map((b) => `${b.bookTitle} ${b.category ?? ''} ${b.subcategory ?? ''}`),
     ]
       .join(' ')
@@ -379,7 +421,7 @@ export async function searchRoute(app: FastifyInstance) {
     // to "library returned anything" as the relevance signal.
     const hasStrong =
       queryWords.length === 0
-        ? coursesArr.length + modulesArr.length + videosArr.length + libraryArr.length > 0
+        ? coursesArr.length + modulesArr.length + videosArr.length + lessonsArr.length + libraryArr.length > 0
         : queryWords.some((w) => haystack.includes(w))
     req.log.info(
       { queryWords, hasStrong, haystackLen: haystack.length },
@@ -453,6 +495,9 @@ export async function searchRoute(app: FastifyInstance) {
         courses: coursesArr,
         modules: modulesArr,
         videos: videosArr,
+        // PDF, reading and audio lessons. Added alongside the original four
+        // groups, so clients that don't render it yet keep working.
+        lessons: lessonsArr,
         library: libraryArr,
       },
       hasStrongMatches: hasStrong,
@@ -460,6 +505,17 @@ export async function searchRoute(app: FastifyInstance) {
       aiDeclined,
     })
   })
+}
+
+/** Lesson chunks open with a title, place-in-course line and section
+ *  headings; skip those so the snippet shows actual lesson text. */
+function lessonSnippet(text: string): string {
+  const body = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !/ in course ".*" → module "/.test(l))
+    .join(' ')
+  return (body || text).slice(0, 140)
 }
 
 /** FNV-1a 32-bit hash, used to synthesize a stable integer id for library

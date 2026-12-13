@@ -33,12 +33,17 @@ const cache = new Map<string, CacheEntry>()
 export function cacheKey(input: {
   query: string
   courseIds?: number[]
+  /** Retrieval is tenant-scoped, so two tenants asking the same question
+   *  must never share a cached answer. */
+  tenantId?: string | null
   options?: Record<string, unknown>
 }): string {
   const h = createHash('sha256')
   h.update(input.query.trim().toLowerCase())
   h.update('\0')
   h.update(JSON.stringify(input.courseIds ?? null))
+  h.update('\0')
+  h.update(input.tenantId ?? '')
   h.update('\0')
   // Only options that change what the answer is get hashed. Rerank changes
   // ordering enough to matter; useKeyword changes candidates. escalate is
@@ -75,7 +80,7 @@ export function putCached(key: string, value: CachedResponse): void {
   cache.set(key, { value, expiresAt: Date.now() + TTL_MS })
 }
 
-/** Clear the cache — call after admin content updates in the future. */
+/** Clear the cache. Called after an ingest run changes the index. */
 export function invalidateCache(): void {
   cache.clear()
 }

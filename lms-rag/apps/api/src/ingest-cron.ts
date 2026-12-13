@@ -1,13 +1,14 @@
 import nodeCron from 'node-cron'
 import type { FastifyBaseLogger } from 'fastify'
 import { cron, libraryCron } from '@ai-guru/core'
+import { invalidateCache } from './sse/answer-cache.js'
 
 /**
  * In-process auto-ingest scheduler.
  *
- * Every 60 seconds, pulls fresh course/module/video rows from the
- * lms-service tables and re-runs the RAG ingest for anything new or
- * changed. Because ingest is content-hash idempotent, most ticks are
+ * Every 60 seconds, pulls fresh course/module/lesson rows (videos, PDFs,
+ * readings, audio) from the lms-service tables and re-runs the RAG ingest
+ * for anything new or changed, and removes what was deleted. Because ingest is content-hash idempotent, most ticks are
  * ~1-2 seconds of "nothing to do" — only ticks where an admin actually
  * created or edited content pay the Gemini embed cost.
  *
@@ -31,7 +32,14 @@ export function startIngestCron(log: FastifyBaseLogger): void {
     try {
       const result = await cron.runIngestWithLock()
       if (result.status === 'skipped') {
-        log.debug({ event: 'ingest-cron.skipped', reason: 'lock-held' }, 'previous ingest still running, skipping tick')
+        // Our own long run overlapping the next tick is normal. The lock held
+        // by some other process is not — if it never clears, nothing new gets
+        // indexed — so that one is logged where it will be seen.
+        if (result.reason === 'lock-held') {
+          log.warn({ event: 'ingest-cron.skipped', reason: 'lock-held' }, 'another process holds the ingest lock, skipping tick')
+        } else {
+          log.debug({ event: 'ingest-cron.skipped', reason: result.reason }, 'previous ingest still running, skipping tick')
+        }
         return
       }
       if (result.status === 'error') {
@@ -44,8 +52,16 @@ export function startIngestCron(log: FastifyBaseLogger): void {
       // Only log ticks that actually did work — a healthy idle tick
       // shouldn't flood the log every minute.
       const s = result.summary!
-      const didWork =
-        s.courses.ingested > 0 || s.modules.ingested > 0 || s.videos.ingested > 0
+      const didWork = cron.ingestChangedIndex(s)
+      // Cached answers were built from the old index; drop them so new or
+      // edited lessons show up in AI Guru straight away.
+      if (didWork) invalidateCache()
+      if (s.errors.length > 0) {
+        log.warn(
+          { event: 'ingest-cron.item-errors', errors: s.errors.slice(0, 10), stoppedEarly: s.stoppedEarly ?? false },
+          `${s.errors.length} item(s) failed to index; they are retried with backoff`,
+        )
+      }
       if (didWork) {
         log.info(
           {
@@ -54,6 +70,8 @@ export function startIngestCron(log: FastifyBaseLogger): void {
             courses: s.courses.ingested,
             modules: s.modules.ingested,
             videos: s.videos.ingested,
+            lessons: s.lessons.ingested,
+            removed: s.removed,
           },
           'ingested new content',
         )
@@ -130,6 +148,7 @@ export function startLibraryIngestCron(log: FastifyBaseLogger): void {
       // path (catalogue hash unchanged OR all books metadata-identical)
       // drops to debug so the per-2-min cadence doesn't flood prod logs.
       const didWork = s.pagesIngested > 0 || s.catalogIngested > 0
+      if (didWork) invalidateCache()
       if (didWork) {
         log.info(
           {

@@ -534,7 +534,14 @@ class AdminService {
     try {
       const video = await Video.findByPk(id);
       if (!video) return { success: false, message: 'Video not found' };
-      await video.update(this.mapVideoPayload(videoData));
+      const payload = this.mapVideoPayload(videoData);
+      // A different Gumlet asset is a different recording, so the old
+      // transcript no longer applies. Clear it (unless the admin sent one) and
+      // the route / content-text sweep fetches the new asset's transcript.
+      if (payload.externalVideoId !== undefined && payload.externalVideoId !== video.externalVideoId && payload.transcript === undefined) {
+        payload.transcript = null;
+      }
+      await video.update(payload);
       return { success: true, data: serializeVideo(video), message: 'Video updated successfully' };
     } catch (error) {
       return { success: false, error: error.message, message: 'Failed to update video' };
@@ -600,7 +607,11 @@ class AdminService {
     try {
       const resource = await Resource.findByPk(id);
       if (!resource) return { success: false, message: 'Resource not found' };
-      await resource.update(this.mapResourcePayload(resourceData));
+      const payload = this.mapResourcePayload(resourceData);
+      // A new file means the extracted text belongs to the old one. Clear it so
+      // the new PDF is extracted (route below, or the content-text sweep).
+      if (payload.url !== undefined && payload.url !== resource.url) payload.extractedText = null;
+      await resource.update(payload);
       return { success: true, data: toPlain(resource), message: 'Resource updated successfully' };
     } catch (error) {
       return { success: false, error: error.message, message: 'Failed to update resource' };
