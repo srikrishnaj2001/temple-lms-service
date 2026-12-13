@@ -108,7 +108,11 @@ coursesRouter.get('/content/:contentId/video-stream', checkUserEmail, async(req,
 coursesRouter.post('/content/:contentId/progress', checkUserEmail, async (req, res) => {
   try {
     const { contentId } = req.params;
-    const { watchedDuration, status } = req.body;
+    const { status } = req.body;
+    // Native video players report fractional seconds; progress is stored as whole seconds.
+    const watchedDuration = Number.isFinite(req.body.watchedDuration)
+      ? Math.round(req.body.watchedDuration)
+      : req.body.watchedDuration;
 
     const validStatuses = ['IN_PROGRESS', 'COMPLETED'];
     if (status && !validStatuses.includes(status)) {
