@@ -2,15 +2,28 @@ const axios = require('axios');
 
 class SummaryService {
   constructor() {
-    this.apiKey = process.env.OPENROUTER_API_KEY;
-    this.baseUrl = 'https://openrouter.ai/api/v1';
-    this.model = 'google/gemini-2.5-flash';
+    // Gemini API (OpenAI-compatible endpoint), same key AI Guru uses.
+    this.apiKey = process.env.GEMINI_API_KEY;
+    this.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    // An alias rather than a pinned version, so a retired model name can't
+    // break generation again. GEMINI_MODEL pins one if needed.
+    this.model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
     this.maxRetries = 3;
     this.retryDelayBase = 3000;
   }
 
   sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  // Turn an axios failure into a message the admin can act on, instead of
+  // a bare "Request failed with status code 404".
+  describeError(error) {
+    const status = error.response?.status;
+    if (!status) return error;
+    const data = error.response.data;
+    const detail = (Array.isArray(data) ? data[0] : data)?.error?.message;
+    return new Error(`AI request failed (${status})${detail ? `: ${detail}` : ''}`);
   }
 
   async makeApiCall(messages, maxTokens = 2048, temperature = 0.5) {
@@ -25,6 +38,8 @@ class SummaryService {
             messages,
             temperature,
             max_tokens: maxTokens,
+            // Low thinking keeps reasoning tokens from eating the output budget.
+            reasoning_effort: 'low',
             stream: false
           },
           {
@@ -53,9 +68,9 @@ class SummaryService {
           continue;
         }
 
-        // Non-retryable error
-        if (status === 400) {
-          throw error;
+        // Other 4xx (bad key, unknown model, bad request) won't fix themselves.
+        if (status >= 400 && status < 500) {
+          throw this.describeError(error);
         }
 
         if (attempt < this.maxRetries - 1) {
@@ -64,7 +79,7 @@ class SummaryService {
       }
     }
 
-    throw lastError || new Error('API call failed after retries');
+    throw lastError ? this.describeError(lastError) : new Error('API call failed after retries');
   }
 
   async fetchTranscription(transcriptionUrl) {
@@ -92,7 +107,7 @@ class SummaryService {
   }
 
   async generateSummaryFromText(transcription, videoTitle) {
-    if (!this.apiKey) throw new Error('AI summary generation is not configured. Add OPENROUTER_API_KEY on the service or enter a summary manually.');
+    if (!this.apiKey) throw new Error('AI summary generation is not configured. Add GEMINI_API_KEY on the service or enter a summary manually.');
 
     if (!transcription || transcription.length < 50) {
       throw new Error('Transcription too short to generate a useful summary');

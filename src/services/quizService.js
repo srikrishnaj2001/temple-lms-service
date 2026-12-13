@@ -6,7 +6,8 @@ const summaryService = require('./summaryService');
 /**
  * QuizService — generate quizzes from lesson content using an LLM.
  *
- * Mirrors summaryService.js: OpenRouter + Gemini 2.5 Flash + retry/backoff.
+ * Mirrors summaryService.js: the Gemini API (OpenAI-compatible endpoint, the
+ * same GEMINI_API_KEY AI Guru uses) + retry/backoff.
  *
  * Pipeline:
  *   1. Fetch the Content (lesson) + its polymorphic payload (Video/Audio/Read/Resource).
@@ -24,9 +25,11 @@ const summaryService = require('./summaryService');
  */
 class QuizService {
   constructor() {
-    this.apiKey = process.env.OPENROUTER_API_KEY;
-    this.baseUrl = 'https://openrouter.ai/api/v1';
-    this.model = 'google/gemini-2.5-flash';
+    this.apiKey = process.env.GEMINI_API_KEY;
+    this.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    // An alias rather than a pinned version, so a retired model name can't
+    // break generation again. GEMINI_MODEL pins one if needed.
+    this.model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
     this.maxRetries = 3;
     this.retryDelayBase = 3000;
     this.rawContentCap = 40000; // chars of raw transcript/body/PDF text — ~15 pages at normal density
@@ -223,13 +226,27 @@ Return ONLY a JSON array. No prose, no code fences, no commentary. Shape:
 ]`;
   }
 
+  // Turn an axios failure into a message the admin can act on, instead of
+  // a bare "Request failed with status code 404".
+  describeError(error) {
+    const status = error.response?.status;
+    if (!status) return error;
+    const data = error.response.data;
+    const detail = (Array.isArray(data) ? data[0] : data)?.error?.message;
+    return new Error(`AI request failed (${status})${detail ? `: ${detail}` : ''}`);
+  }
+
   async makeApiCall(messages, maxTokens = 4096, temperature = 0.4) {
+    if (!this.apiKey) {
+      throw new Error('AI quiz generation is not configured. Add GEMINI_API_KEY on the service, or use Create Manually.');
+    }
     let lastError = null;
     for (let attempt = 0; attempt < this.maxRetries; attempt++) {
       try {
         const response = await axios.post(
           `${this.baseUrl}/chat/completions`,
-          { model: this.model, messages, temperature, max_tokens: maxTokens, stream: false },
+          // Low thinking keeps reasoning tokens from eating the output budget.
+          { model: this.model, messages, temperature, max_tokens: maxTokens, reasoning_effort: 'low', stream: false },
           {
             headers: {
               Authorization: `Bearer ${this.apiKey}`,
@@ -250,13 +267,14 @@ Return ONLY a JSON array. No prose, no code fences, no commentary. Shape:
           await this.sleep(this.retryDelayBase * Math.pow(2, attempt));
           continue;
         }
-        if (status === 400) throw error;
+        // Other 4xx (bad key, unknown model, bad request) won't fix themselves.
+        if (status >= 400 && status < 500) throw this.describeError(error);
         if (attempt < this.maxRetries - 1) {
           await this.sleep(this.retryDelayBase * (attempt + 1));
         }
       }
     }
-    throw lastError || new Error('Quiz LLM call failed after retries');
+    throw lastError ? this.describeError(lastError) : new Error('Quiz LLM call failed after retries');
   }
 
   /**
