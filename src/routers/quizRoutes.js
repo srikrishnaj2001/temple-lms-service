@@ -18,6 +18,12 @@ const {
 
 const adminQuizRouter = express.Router();
 
+// Lesson quizzes (client rule, Dec 2026): at least 2 questions, and the AI can
+// draft 2, 3, 4, 5 or 10. The admin's Questions list offers the same numbers
+// for "Create Manually". The final course assessment keeps its own choices.
+const LESSON_QUIZ_QUESTION_COUNTS = [2, 3, 4, 5, 10];
+const LESSON_QUIZ_MIN_QUESTIONS = 2;
+
 // GET /api/content/:contentId/quiz/eligibility
 // Used by admin UI to decide whether to show the "Generate Quiz" button.
 adminQuizRouter.get('/content/:contentId/quiz/eligibility', async (req, res) => {
@@ -35,10 +41,10 @@ adminQuizRouter.post('/content/:contentId/quiz/generate', async (req, res) => {
   try {
     const contentId = Number(req.params.contentId);
     const { questionCount = 10, difficulty = 'MIXED' } = req.body || {};
-    if (![5, 10, 15, 20].includes(questionCount)) {
+    if (!LESSON_QUIZ_QUESTION_COUNTS.includes(questionCount)) {
       return res.status(400).json({
         success: false,
-        error: 'questionCount must be one of 5, 10, 15, 20',
+        error: `questionCount must be one of ${LESSON_QUIZ_QUESTION_COUNTS.join(', ')}`,
       });
     }
     if (!['EASY', 'MEDIUM', 'HARD', 'MIXED'].includes(difficulty)) {
@@ -61,6 +67,13 @@ adminQuizRouter.post('/content/:contentId/quiz', async (req, res) => {
     if (!Array.isArray(payload.questions) || payload.questions.length === 0) {
       await t.rollback();
       return res.status(400).json({ success: false, error: 'questions[] required' });
+    }
+    if (payload.questions.length < LESSON_QUIZ_MIN_QUESTIONS) {
+      await t.rollback();
+      return res.status(400).json({
+        success: false,
+        error: `A lesson assessment needs at least ${LESSON_QUIZ_MIN_QUESTIONS} questions`,
+      });
     }
 
     // One active quiz per content — soft-delete any existing one first.
@@ -703,4 +716,4 @@ learnerQuizRouter.get('/quizzes/:quizId/attempts', checkUserEmail, async (req, r
   }
 });
 
-module.exports = { adminQuizRouter, learnerQuizRouter };
+module.exports = { adminQuizRouter, learnerQuizRouter, LESSON_QUIZ_QUESTION_COUNTS, LESSON_QUIZ_MIN_QUESTIONS };
