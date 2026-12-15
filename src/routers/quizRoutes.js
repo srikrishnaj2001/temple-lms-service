@@ -18,10 +18,11 @@ const {
 
 const adminQuizRouter = express.Router();
 
-// Lesson quizzes (client rule, Dec 2026): "Generate with AI" drafts 2, 3, 4, 5
-// or 10 questions. "Create Manually" can save any number, 1 or more. The final
-// course assessment keeps its own choices.
+// Question counts (client rule, Dec 2026). "Generate with AI" drafts a lesson
+// quiz of 2, 3, 4, 5 or 10 questions, and a final course assessment of 5, 10,
+// 20 or 25. "Create Manually" can save any number, 1 or more, for both.
 const LESSON_QUIZ_AI_QUESTION_COUNTS = [2, 3, 4, 5, 10];
+const COURSE_QUIZ_AI_QUESTION_COUNTS = [5, 10, 20, 25];
 
 // GET /api/content/:contentId/quiz/eligibility
 // Used by admin UI to decide whether to show the "Generate Quiz" button.
@@ -200,9 +201,12 @@ adminQuizRouter.get('/courses/:courseId/quiz/eligibility', async (req, res) => {
 adminQuizRouter.post('/courses/:courseId/quiz/generate', async (req, res) => {
   try {
     const courseId = Number(req.params.courseId);
-    const { questionCount = 15, difficulty = 'MIXED' } = req.body || {};
-    if (![10, 15, 20, 25].includes(questionCount)) {
-      return res.status(400).json({ success: false, error: 'questionCount must be one of 10, 15, 20, 25' });
+    const { questionCount = 10, difficulty = 'MIXED' } = req.body || {};
+    if (!COURSE_QUIZ_AI_QUESTION_COUNTS.includes(questionCount)) {
+      return res.status(400).json({
+        success: false,
+        error: `questionCount must be one of ${COURSE_QUIZ_AI_QUESTION_COUNTS.join(', ')}`,
+      });
     }
     if (!['EASY', 'MEDIUM', 'HARD', 'MIXED'].includes(difficulty)) {
       return res.status(400).json({ success: false, error: 'Invalid difficulty' });
@@ -708,4 +712,4 @@ learnerQuizRouter.get('/quizzes/:quizId/attempts', checkUserEmail, async (req, r
   }
 });
 
-module.exports = { adminQuizRouter, learnerQuizRouter, LESSON_QUIZ_AI_QUESTION_COUNTS };
+module.exports = { adminQuizRouter, learnerQuizRouter, LESSON_QUIZ_AI_QUESTION_COUNTS, COURSE_QUIZ_AI_QUESTION_COUNTS };
