@@ -3,12 +3,9 @@ const adminService = require('../services/admin');
 
 const apiRouter = express.Router();
 const libraryAssets = require('../services/libraryAssets');
+// Every /api route sits behind adminAuth.requireAdmin (app.js), so only a
+// signed-in admin can spend AI credits here.
 apiRouter.post('/lesson-summary', async (req, res) => {
-  // The legacy CMS has no server-side admin session yet. Keep paid generation local-only.
-  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-  if (process.env.NODE_ENV === 'production' || !local || req.headers['x-forwarded-for'] || req.headers.forwarded) {
-    return res.status(403).json({ success: false, error: 'Summary generation is available only in local development until admin authentication is configured.' });
-  }
   try {
     const { source, title } = req.body;
     if (typeof source !== 'string' || source.trim().length < 50 || source.length > 100000) return res.status(400).json({ success: false, error: 'Provide between 50 and 100,000 characters of lesson text or transcript.' });
