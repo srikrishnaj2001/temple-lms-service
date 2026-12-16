@@ -201,12 +201,14 @@ TASK:
 Generate exactly ${questionCount} multiple-choice questions testing understanding of this lesson. Difficulty: ${difficultyDescription}
 
 STRICT RULES:
-- Each question has 4 options, exactly 1 correct.
+- Each question has 4 options. Most questions have exactly 1 correct option. About 1 in 4 questions
+  may instead have exactly 2 correct options ("Select all that apply"), but only where the content
+  genuinely has two right answers; never force it.
 - Pull wrong answers from plausible misconceptions, not nonsense or jokes.
 - Avoid "All of the above" and "None of the above".
 - Avoid trick wording — test knowledge, not reading comprehension of the question.
 - Questions must be answerable from the lesson content above. Do NOT introduce outside facts.
-- Explanation (1-2 sentences) should justify WHY the correct answer is correct, briefly.
+- Explanation (1-2 sentences) should justify WHY the correct answer(s) are correct, briefly.
 - All text in English. Keep questions concise (under 25 words). Keep options concise (under 15 words).
 
 RESPONSE FORMAT:
@@ -302,8 +304,9 @@ Return ONLY a JSON array. No prose, no code fences, no commentary. Shape:
     const questions = parsed.filter((q, i) => {
       if (!q || typeof q.prompt !== 'string') return false;
       if (!Array.isArray(q.options) || q.options.length !== 4) return false;
+      // 1 correct option, or 2 for a "Select all that apply" question.
       const correctCount = q.options.filter(o => o && o.isCorrect === true).length;
-      if (correctCount !== 1) return false;
+      if (correctCount < 1 || correctCount > 2) return false;
       return q.options.every(o => o && typeof o.text === 'string' && o.text.length > 0);
     });
 
@@ -441,13 +444,15 @@ TASK:
 Generate exactly ${questionCount} multiple-choice questions covering the WHOLE course, not just one lesson. Distribute questions across modules so the assessment reflects the full scope of what the learner studied. Difficulty: ${difficultyDescription}
 
 STRICT RULES:
-- Each question has 4 options, exactly 1 correct.
+- Each question has 4 options. Most questions have exactly 1 correct option. About 1 in 4 questions
+  may instead have exactly 2 correct options ("Select all that apply"), but only where the content
+  genuinely has two right answers; never force it.
 - Pull wrong answers from plausible misconceptions, not nonsense.
 - Avoid "All of the above" / "None of the above".
 - Avoid trick wording — test knowledge, not reading comprehension.
 - Every question must be answerable from the course context above. Do NOT introduce outside facts.
 - Spread question coverage across at least ${Math.min(5, Math.max(2, Math.floor(questionCount / 3)))} different lessons/modules — this is a FINAL assessment, not a lesson quiz.
-- Explanation (1-2 sentences) justifies WHY the correct answer is correct.
+- Explanation (1-2 sentences) justifies WHY the correct answer(s) are correct.
 - All text in English. Keep questions concise (under 30 words). Keep options concise (under 15 words).
 
 RESPONSE FORMAT:
