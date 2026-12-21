@@ -650,11 +650,18 @@ learnerQuizRouter.get('/courses/:courseId/quiz-content-ids', checkUserEmail, asy
       include: [{ model: QuizQuestion, as: 'questions', attributes: ['id'],
         include: [{ model: QuizOption, as: 'options', attributes: ['id'] }] }],
     });
-    const finalAttempt = courseFinal ? await QuizAttempt.findOne({
+    // The learner's final-assessment attempts, oldest first.
+    const finalAttempts = courseFinal ? await QuizAttempt.findAll({
       where: { quizId: courseFinal.id, userId },
-      attributes: ['answers'],
-      order: [['completedAt', 'DESC'], ['id', 'DESC']],
-    }) : null;
+      attributes: ['answers', 'completedAt'],
+      order: [['completedAt', 'ASC'], ['id', 'ASC']],
+    }) : [];
+    const finalAttempt = finalAttempts.at(-1) ?? null;
+    // The certificate's award date: the day the learner first submitted the
+    // final assessment in full. Retaking it later doesn't move the date.
+    const firstSubmitted = courseFinal
+      ? finalAttempts.find((attempt) => isCompleteQuizSubmission(courseFinal.questions, attempt.answers))
+      : null;
     res.json({
       success: true,
       data: {
@@ -665,6 +672,7 @@ learnerQuizRouter.get('/courses/:courseId/quiz-content-ids', checkUserEmail, asy
           title: courseFinal.title,
           passingScore: courseFinal.passingScore,
           submitted: Boolean(finalAttempt && isCompleteQuizSubmission(courseFinal.questions, finalAttempt.answers)),
+          submittedAt: firstSubmitted?.completedAt ?? null,
         } : null,
       },
     });
