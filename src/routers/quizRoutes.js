@@ -1,7 +1,13 @@
 const express = require('express');
 const { QueryTypes } = require('sequelize');
 const quizService = require('../services/quizService');
-const { isCompleteQuizSubmission } = require('../services/quizSubmission');
+const {
+  isCompleteQuizSubmission,
+  selectedOptionIds,
+  correctOptionIds,
+  hasMultipleAnswers,
+  isAnswerCorrect,
+} = require('../services/quizSubmission');
 const { checkUserEmail } = require('../middlewares/authMiddleware');
 const {
   User,
@@ -95,6 +101,10 @@ adminQuizRouter.post('/content/:contentId/quiz', async (req, res) => {
 
       if (!Array.isArray(q.options) || q.options.length < 2) {
         throw new Error(`Question ${i + 1} must have at least 2 options`);
+      }
+      // One correct option, or several for a "Select all that apply" question.
+      if (!q.options.some(opt => opt && opt.isCorrect)) {
+        throw new Error(`Question ${i + 1} needs at least one correct option`);
       }
       for (let j = 0; j < q.options.length; j++) {
         const opt = q.options[j];
@@ -260,6 +270,10 @@ adminQuizRouter.post('/courses/:courseId/quiz', async (req, res) => {
 
       if (!Array.isArray(q.options) || q.options.length < 2) {
         throw new Error(`Question ${i + 1} must have at least 2 options`);
+      }
+      // One correct option, or several for a "Select all that apply" question.
+      if (!q.options.some(opt => opt && opt.isCorrect)) {
+        throw new Error(`Question ${i + 1} needs at least one correct option`);
       }
       for (let j = 0; j < q.options.length; j++) {
         const opt = q.options[j];
@@ -487,6 +501,8 @@ learnerQuizRouter.get('/content/:contentId/quiz', checkUserEmail, async (req, re
       id: q.id,
       prompt: q.prompt,
       sequenceNumber: q.sequenceNumber,
+      // Says "Select all that apply" without revealing which options are correct.
+      multipleAnswers: hasMultipleAnswers(q),
       options: (q.options || []).map(o => ({
         id: o.id,
         text: o.text,
@@ -501,7 +517,7 @@ learnerQuizRouter.get('/content/:contentId/quiz', checkUserEmail, async (req, re
 });
 
 // POST /v1/quizzes/:quizId/attempts
-// Body: { answers: { questionId: optionId } }
+// Body: { answers: { questionId: optionId | optionId[] } } (a list for "Select all that apply")
 // Server computes score. Returns per-question correctness + explanations.
 learnerQuizRouter.post('/quizzes/:quizId/attempts', checkUserEmail, async (req, res) => {
   const t = await sequelize.transaction();
@@ -543,15 +559,20 @@ learnerQuizRouter.post('/quizzes/:quizId/attempts', checkUserEmail, async (req, 
     let correctCount = 0;
     const perQuestion = [];
     for (const q of (quiz.questions || [])) {
-      const selectedOptionId = Number(answers[q.id]);
-      const selected = q.options.find(o => o.id === selectedOptionId);
-      const correct = q.options.find(o => o.isCorrect);
-      const isCorrect = !!selected && selected.id === correct?.id;
+      // A several-answer question is right only when every correct option is
+      // picked and no wrong one.
+      const selectedIds = selectedOptionIds(q, answers[q.id]);
+      const correctIds = correctOptionIds(q);
+      const isCorrect = isAnswerCorrect(q, answers[q.id]);
       if (isCorrect) correctCount++;
       perQuestion.push({
         questionId: q.id,
-        selectedOptionId: selected?.id ?? null,
-        correctOptionId: correct?.id ?? null,
+        multipleAnswers: correctIds.length > 1,
+        selectedOptionIds: selectedIds,
+        correctOptionIds: correctIds,
+        // Single ids, for apps released before several-answer questions.
+        selectedOptionId: selectedIds[0] ?? null,
+        correctOptionId: correctIds[0] ?? null,
         isCorrect,
         explanation: quiz.showExplanations ? q.explanation : undefined,
       });
@@ -684,6 +705,8 @@ learnerQuizRouter.get('/quizzes/:quizId', checkUserEmail, async (req, res) => {
       id: q.id,
       prompt: q.prompt,
       sequenceNumber: q.sequenceNumber,
+      // Says "Select all that apply" without revealing which options are correct.
+      multipleAnswers: hasMultipleAnswers(q),
       options: (q.options || []).map(o => ({
         id: o.id,
         text: o.text,
