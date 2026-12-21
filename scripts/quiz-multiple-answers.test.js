@@ -132,3 +132,26 @@ test('the AI may write questions with 1 or 2 correct options, nothing else', () 
   assert.equal(parsed[1].options.filter((o) => o.isCorrect).length, 2);
   assert.match(quizService.buildPrompt('lesson text', 5, 'MIXED'), /Select all that apply/);
 });
+
+test('final assessments work the same: flagged questions, list answers, every question answered', async () => {
+  db.quiz = { id: 6, contentId: null, courseId: 3, passingScore: 70, showExplanations: false, questions: [single, several] };
+
+  const get = handler(learnerQuizRouter, 'get', '/quizzes/:quizId');
+  const shown = await call(get, { params: { quizId: '6' } });
+  assert.deepEqual(shown.data.data.questions.map((q) => q.multipleAnswers), [false, true]);
+  assert.ok(!JSON.stringify(shown.data.data.questions).includes('isCorrect'));
+
+  const submit = handler(learnerQuizRouter, 'post', '/quizzes/:quizId/attempts');
+  const unanswered = await call(submit, { params: { quizId: '6' }, body: { answers: { 1: 12, 2: [] } } });
+  assert.equal(unanswered.statusCode, 400, 'a final needs every question answered');
+
+  const right = await call(submit, { params: { quizId: '6' }, body: { answers: { 1: 12, 2: [21, 23] } } });
+  assert.equal(right.statusCode, 201);
+  assert.equal(right.data.data.scorePercent, 100);
+
+  const save = handler(adminQuizRouter, 'post', '/courses/:courseId/quiz');
+  const options = (correct) => ['A', 'B', 'C', 'D'].map((text, i) => ({ text, isCorrect: correct.includes(i) }));
+  assert.equal((await call(save, { params: { courseId: '3' }, body: { questions: [{ prompt: 'Q?', options: options([]) }] } })).statusCode, 400);
+  assert.equal((await call(save, { params: { courseId: '3' }, body: { questions: [{ prompt: 'Q?', options: options([1, 2]) }] } })).statusCode, 201);
+  assert.match(quizService.buildCoursePrompt('course text', 'Course', 10, 'MIXED'), /Select all that apply/);
+});
