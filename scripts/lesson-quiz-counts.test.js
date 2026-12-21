@@ -1,6 +1,6 @@
 'use strict';
-// Lesson quizzes: the AI drafts 2, 3, 4, 5 or 10 questions, and a lesson quiz
-// is saved only with at least 2 questions (AI or "Create Manually").
+// Lesson quizzes: "Generate with AI" drafts 2, 3, 4, 5 or 10 questions;
+// "Create Manually" can save any number of questions, 1 or more.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -46,7 +46,7 @@ require.cache[servicePath] = {
 const authPath = require.resolve('../src/middlewares/authMiddleware');
 require.cache[authPath] = { id: authPath, filename: authPath, loaded: true, exports: { checkUserEmail: (req, res, next) => next() } };
 
-const { adminQuizRouter, LESSON_QUIZ_QUESTION_COUNTS } = require('../src/routers/quizRoutes');
+const { adminQuizRouter, LESSON_QUIZ_AI_QUESTION_COUNTS } = require('../src/routers/quizRoutes');
 
 function handler(router, method, routePath) {
   return router.stack.find((layer) => layer.route?.path === routePath && layer.route.methods[method]).route.stack.at(-1).handle;
@@ -69,7 +69,7 @@ const question = (n) => ({
 
 test('the AI drafts a lesson quiz of 2, 3, 4, 5 or 10 questions, and nothing else', async () => {
   const generate = handler(adminQuizRouter, 'post', '/content/:contentId/quiz/generate');
-  assert.deepEqual(LESSON_QUIZ_QUESTION_COUNTS, [2, 3, 4, 5, 10]);
+  assert.deepEqual(LESSON_QUIZ_AI_QUESTION_COUNTS, [2, 3, 4, 5, 10]);
 
   for (const questionCount of [2, 3, 4, 5, 10]) {
     const res = await call(generate, { params: { contentId: '9' }, body: { questionCount } });
@@ -85,18 +85,17 @@ test('the AI drafts a lesson quiz of 2, 3, 4, 5 or 10 questions, and nothing els
   assert.equal(saved.drafts.length, 5);
 });
 
-test('a lesson quiz needs at least 2 questions to be saved', async () => {
+test('a lesson quiz made manually saves with any number of questions, 1 or more', async () => {
   const save = handler(adminQuizRouter, 'post', '/content/:contentId/quiz');
 
-  const one = await call(save, { params: { contentId: '9' }, body: { questions: [question(1)] } });
-  assert.equal(one.statusCode, 400);
-  assert.match(one.data.error, /at least 2 questions/);
+  assert.equal((await call(save, { params: { contentId: '9' }, body: { questions: [] } })).statusCode, 400);
   assert.equal(saved.quizzes.length, 0);
 
-  assert.equal((await call(save, { params: { contentId: '9' }, body: { questions: [] } })).statusCode, 400);
-
-  const two = await call(save, { params: { contentId: '9' }, body: { questions: [question(1), question(2)] } });
-  assert.equal(two.statusCode, 201);
-  assert.equal(saved.quizzes[0].questionCount, 2);
-  assert.equal(saved.questions.length, 2);
+  for (const count of [1, 7, 20]) {
+    const questions = Array.from({ length: count }, (_, i) => question(i + 1));
+    const res = await call(save, { params: { contentId: '9' }, body: { questions } });
+    assert.equal(res.statusCode, 201, `count ${count}`);
+    assert.equal(saved.quizzes.at(-1).questionCount, count);
+  }
+  assert.equal(saved.questions.length, 1 + 7 + 20);
 });
