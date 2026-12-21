@@ -613,7 +613,8 @@ learnerQuizRouter.post('/quizzes/:quizId/attempts', checkUserEmail, async (req, 
 // GET /v1/courses/:courseId/quiz-content-ids
 // Lightweight bulk lookup — returns which contents (lessons) in a course have
 // a published quiz. The sidebar uses this to inject virtual quiz rows after
-// each quizzable lesson without making N separate calls.
+// each quizzable lesson without making N separate calls. Each quiz says
+// whether this learner has tried and passed it, so the row can show a tick.
 learnerQuizRouter.get('/courses/:courseId/quiz-content-ids', checkUserEmail, async (req, res) => {
   try {
     const courseId = Number(req.params.courseId);
@@ -653,10 +654,19 @@ learnerQuizRouter.get('/courses/:courseId/quiz-content-ids', checkUserEmail, asy
     // The learner's final-assessment attempts, oldest first.
     const finalAttempts = courseFinal ? await QuizAttempt.findAll({
       where: { quizId: courseFinal.id, userId },
-      attributes: ['answers', 'completedAt'],
+      attributes: ['answers', 'completedAt', 'passed'],
       order: [['completedAt', 'ASC'], ['id', 'ASC']],
     }) : [];
     const finalAttempt = finalAttempts.at(-1) ?? null;
+    // The learner's lesson-quiz attempts, so the course outline can tick the
+    // quizzes they passed and mark the ones they tried as in progress.
+    const lessonQuizIds = lessonRows.map((r) => r.id);
+    const lessonAttempts = lessonQuizIds.length ? await QuizAttempt.findAll({
+      where: { quizId: lessonQuizIds, userId },
+      attributes: ['quizId', 'passed'],
+    }) : [];
+    const triedQuizIds = new Set(lessonAttempts.map((a) => a.quizId));
+    const passedQuizIds = new Set(lessonAttempts.filter((a) => a.passed).map((a) => a.quizId));
     // The certificate's award date: the day the learner first submitted the
     // final assessment in full. Retaking it later doesn't move the date.
     const firstSubmitted = courseFinal
@@ -666,13 +676,19 @@ learnerQuizRouter.get('/courses/:courseId/quiz-content-ids', checkUserEmail, asy
       success: true,
       data: {
         contentIds: lessonRows.map((r) => r.contentId),
-        quizzes: lessonRows.map((r) => ({ contentId: r.contentId, quizId: r.id })),
+        quizzes: lessonRows.map((r) => ({
+          contentId: r.contentId,
+          quizId: r.id,
+          attempted: triedQuizIds.has(r.id),
+          passed: passedQuizIds.has(r.id),
+        })),
         courseQuiz: courseFinal ? {
           quizId: courseFinal.id,
           title: courseFinal.title,
           passingScore: courseFinal.passingScore,
           submitted: Boolean(finalAttempt && isCompleteQuizSubmission(courseFinal.questions, finalAttempt.answers)),
           submittedAt: firstSubmitted?.completedAt ?? null,
+          passed: finalAttempts.some((attempt) => attempt.passed && isCompleteQuizSubmission(courseFinal.questions, attempt.answers)),
         } : null,
       },
     });
