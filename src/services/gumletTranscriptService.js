@@ -135,8 +135,10 @@ async function fetchAndSave(kind, id, options = {}) {
   const assetId = existing[assetField];
   const text = await transcriptToSave(assetId);
   if (!text) return 'unavailable';
-  // Only write if the asset wasn't swapped while Gumlet was answering.
-  const [updated] = await Model.update({ transcript: text }, { where: { id, [assetField]: assetId } });
+  // Only write if the asset wasn't swapped while Gumlet was answering. Audio
+  // has a whole-record rule (it needs an asset id or a url) that a bulk update
+  // cannot meet, because it is checked against the changed fields only.
+  const [updated] = await Model.update({ transcript: text }, { where: { id, [assetField]: assetId }, validate: false });
   if (!updated) return 'skipped';
   console.log(`[GumletTranscript] ${kind} ${id} ✓ ${text.length} chars in ${Date.now() - started}ms`);
   return 'saved';

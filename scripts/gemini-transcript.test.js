@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const axios = require('axios');
-const { Video, Audio } = require('../models');
+const { Video, Audio, sequelize } = require('../models');
 const gemini = require('../src/services/geminiTranscriptService');
 const { fetchAndSave, transcriptForAdmin } = require('../src/services/gumletTranscriptService');
 const { gumletGaveUp } = require('../src/utils/gumlet-transcript');
@@ -117,8 +117,9 @@ test('saving a video or audio lesson uses the backup, and keeps a typed transcri
   const text = 'Written by Gemini. '.repeat(10);
   const asked = t.mock.method(gemini, 'transcribeAsset', async () => text);
   for (const [kind, Model, field] of [['video', Video, 'externalVideoId'], ['audio', Audio, 'externalAudioId']]) {
+    // Stand in for the database only, so the model's own rules still run.
     const saved = [];
-    t.mock.method(Model, 'update', async values => { saved.push(values.transcript); return [1]; });
+    t.mock.method(sequelize.getQueryInterface(), 'bulkUpdate', async (table, values) => { saved.push(values.transcript); return 1; });
     const find = t.mock.method(Model, 'findByPk', async () => ({ id: 1, [field]: id, transcript: null }));
     assert.equal(await fetchAndSave(kind, 1), 'saved');
     assert.deepEqual(saved, [text]);
