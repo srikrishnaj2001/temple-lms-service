@@ -2,7 +2,8 @@
 
 const { Video, Audio } = require('../../models');
 const { getGumletAsset } = require('../utils/gumlet-assets');
-const { fetchAssetTranscript } = require('../utils/gumlet-transcript');
+const gemini = require('./geminiTranscriptService');
+const { fetchAssetTranscript, gumletGaveUp, missingTranscriptReason } = require('../utils/gumlet-transcript');
 
 /**
  * Gumlet transcript persistence service.
@@ -31,6 +32,8 @@ const { fetchAssetTranscript } = require('../utils/gumlet-transcript');
  */
 
 const MIN_USEFUL_CHARS = 100;
+// The admin panel stops waiting for an answer after 30 seconds.
+const ADMIN_WAIT_MS = 22000;
 
 /**
  * Fetch a Gumlet transcription as plain text. Returns null when the asset
@@ -53,18 +56,66 @@ async function fetchTranscriptText(externalAssetId) {
   }
 }
 
+/**
+ * Same, for saving with the lesson: when Gumlet will not be making subtitles
+ * for this asset, Gemini writes the transcript from the audio instead.
+ */
+async function transcriptToSave(externalAssetId) {
+  const fromGumlet = await fetchTranscriptText(externalAssetId);
+  if (fromGumlet) return fromGumlet;
+  try {
+    const asset = await getGumletAsset(externalAssetId);
+    if (!gumletGaveUp(asset)) return null;
+    const text = await gemini.transcribeAsset(asset);
+    return text.length >= MIN_USEFUL_CHARS ? text : null;
+  } catch (err) {
+    console.warn(`[GumletTranscript] Gemini backup failed for asset ${externalAssetId}: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * The answer to the admin's Get transcript button: { transcript, message }.
+ * Gumlet's subtitles come first; when there are none, Gemini writes the
+ * transcript. A long recording is finished in the background and handed over
+ * on the next click.
+ */
+async function transcriptForAdmin(asset, waitMs = ADMIN_WAIT_MS) {
+  const subtitles = await fetchAssetTranscript(asset).catch(err => {
+    console.warn(`[GumletTranscript] subtitles failed for asset ${asset.asset_id}: ${err.message}`);
+    return '';
+  });
+  if (subtitles) return { transcript: subtitles, source: 'gumlet', message: 'Transcript added from Gumlet. Save to keep it.' };
+  const reason = missingTranscriptReason(asset);
+  if (asset.status !== 'ready') return { transcript: null, message: reason };
+
+  let timer;
+  const patience = new Promise(resolve => { timer = setTimeout(resolve, waitMs, null); });
+  try {
+    const written = await Promise.race([gemini.transcribeAsset(asset), patience]);
+    if (written === null) return { transcript: null, message: 'Gumlet has no subtitles for this media, so Gemini is writing the transcript. A long recording can take a few minutes. Click Get transcript again shortly.' };
+    if (!written) return { transcript: null, message: 'Nobody seems to talk in this media, only music or singing, so there is no transcript. Type one if it needs it.' };
+    return { transcript: written, source: 'gemini', message: 'Gumlet had no subtitles, so Gemini wrote this transcript from the audio. Check it, then save to keep it.' };
+  } catch (err) {
+    return { transcript: null, message: `${reason} Gemini could not write it either: ${err.message}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const MODELS = {
   video: { model: () => Video, assetField: 'externalVideoId' },
   audio: { model: () => Audio, assetField: 'externalAudioId' },
 };
 
 /**
- * Pull the Gumlet transcript for one video or audio lesson and save it to
- * its `transcript` column, where the AI Guru ingest picks it up.
+ * Get the transcript of one video or audio lesson (Gumlet's subtitles, else
+ * Gemini) and save it to its `transcript` column, where the AI Guru ingest
+ * picks it up.
  *
  * Returns what happened, so the background sweep can back off:
  *   'saved'       — transcript written
- *   'unavailable' — Gumlet has no transcript yet (still processing, or the
+ *   'unavailable' — no transcript yet (Gumlet is still processing, or the
  *                   media has no speech); worth retrying later
  *   'skipped'     — nothing to do (row gone, no asset id, already has one)
  *
@@ -82,7 +133,7 @@ async function fetchAndSave(kind, id, options = {}) {
 
   const started = Date.now();
   const assetId = existing[assetField];
-  const text = await fetchTranscriptText(assetId);
+  const text = await transcriptToSave(assetId);
   if (!text) return 'unavailable';
   // Only write if the asset wasn't swapped while Gumlet was answering.
   const [updated] = await Model.update({ transcript: text }, { where: { id, [assetField]: assetId } });
@@ -130,5 +181,6 @@ module.exports = {
   fetchAudioInBackground,
   fetchAndSave,
   fetchTranscriptText,
+  transcriptForAdmin,
   MIN_USEFUL_CHARS,
 };

@@ -17,6 +17,7 @@ const summaryService = require('../services/summaryService');
  */
 
 const MAX_SENTENCE_CHARS = 300;
+const SUBTITLE_WAIT_MS = 15 * 60000;
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&nbsp;': ' ', '&lrm;': '', '&rlm;': '' };
 
 const isMissing = error => [403, 404].includes(error.response?.status);
@@ -97,15 +98,27 @@ async function fetchAssetTranscript(asset) {
   return (await fromTranscriptFile(asset)) || fromSubtitles(asset);
 }
 
+const subtitleWarning = asset => [].concat(asset.warning || []).find(item => /SUBTITLE/i.test(item?.code || ''));
+const askedForSubtitles = asset => Boolean(asset.input?.transformations?.generate_subtitles);
+
+/**
+ * Whether waiting longer for Gumlet's subtitles is pointless: it reported a
+ * problem, was never asked, or has had plenty of time since processing.
+ */
+function gumletGaveUp(asset, now = Date.now()) {
+  if (asset.status !== 'ready') return false;
+  if (subtitleWarning(asset) || !askedForSubtitles(asset)) return true;
+  return now - Number(asset.processed_at || 0) > SUBTITLE_WAIT_MS;
+}
+
 /** Why an asset has no transcript, in words an admin can act on. */
 function missingTranscriptReason(asset) {
   if (asset.status !== 'ready') return 'Gumlet is still processing this media. Try again in a few minutes.';
-  const warning = [].concat(asset.warning || []).find(item => /SUBTITLE/i.test(item?.code || ''));
+  const warning = subtitleWarning(asset);
   if (warning) return `Gumlet could not make subtitles for this media. Its reason: "${warning.message}" Type the transcript, or upload a copy with clearer sound.`;
-  const settings = asset.input?.transformations || {};
-  return settings.generate_subtitles
+  return askedForSubtitles(asset)
     ? 'Gumlet has not made subtitles for this media yet. Try again in a few minutes, or type the transcript.'
     : 'Gumlet was not asked to make subtitles for this media. Upload it again to get them, or type the transcript.';
 }
 
-module.exports = { fetchAssetTranscript, missingTranscriptReason, parseVtt, joinSentences };
+module.exports = { fetchAssetTranscript, missingTranscriptReason, gumletGaveUp, parseVtt, joinSentences, download, parsePlaylist };

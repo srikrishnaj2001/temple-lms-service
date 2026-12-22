@@ -3,7 +3,7 @@ const router = require('express').Router();
 const axios = require('axios');
 const rateLimit = require('express-rate-limit');
 const { getGumletAsset } = require('../utils/gumlet-assets');
-const { fetchAssetTranscript, missingTranscriptReason } = require('../utils/gumlet-transcript');
+const { transcriptForAdmin } = require('../services/gumletTranscriptService');
 // Spoken language Gumlet transcribes uploads in (ISO 639-1, default "en").
 // Gumlet only writes a transcript for uploads that ask for one, and lesson
 // summaries, quizzes and AI Guru all read that transcript. "off" stops asking.
@@ -45,13 +45,8 @@ async function workspaceAsset(id) {
 }
 router.get('/assets/:id', run(async req => present(await workspaceAsset(req.params.id))));
 // The spoken words of an asset as plain text, for the admin's Get transcript
-// button. They come from the subtitles Gumlet makes a few minutes after
-// processing; when it made none, the message gives Gumlet's own reason.
-router.get('/assets/:id/transcript', run(async req => {
-  const asset = await workspaceAsset(req.params.id);
-  const transcript = await fetchAssetTranscript(asset);
-  return transcript ? { transcript } : { transcript: null, message: missingTranscriptReason(asset) };
-}));
+// button: from Gumlet's subtitles, or written by Gemini when there are none.
+router.get('/assets/:id/transcript', run(async req => transcriptForAdmin(await workspaceAsset(req.params.id))));
 router.post('/uploads', rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), run(async req => {
   const { title, size, mimeType } = req.body;
   if (!title?.trim() || title.length > 255) throw new Error('Enter a title up to 255 characters.');
