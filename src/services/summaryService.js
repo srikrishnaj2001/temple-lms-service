@@ -100,12 +100,6 @@ class SummaryService {
       .join('\n');
   }
 
-  async generateSummaryFromUrl(transcriptionUrl, videoTitle) {
-    const data = await this.fetchTranscription(transcriptionUrl);
-    const transcription = this.convertTranscriptionToText(data);
-    return this.generateSummaryFromText(transcription, videoTitle);
-  }
-
   async generateSummaryFromText(transcription, videoTitle) {
     if (!this.apiKey) throw new Error('AI summary generation is not configured. Add GEMINI_API_KEY on the service or enter a summary manually.');
 
