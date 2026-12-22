@@ -3,7 +3,7 @@ const router = require('express').Router();
 const axios = require('axios');
 const rateLimit = require('express-rate-limit');
 const { getGumletAsset } = require('../utils/gumlet-assets');
-const summaryService = require('../services/summaryService');
+const { fetchAssetTranscript, missingTranscriptReason } = require('../utils/gumlet-transcript');
 // Spoken language Gumlet transcribes uploads in (ISO 639-1, default "en").
 // Gumlet only writes a transcript for uploads that ask for one, and lesson
 // summaries, quizzes and AI Guru all read that transcript. "off" stops asking.
@@ -45,20 +45,12 @@ async function workspaceAsset(id) {
 }
 router.get('/assets/:id', run(async req => present(await workspaceAsset(req.params.id))));
 // The spoken words of an asset as plain text, for the admin's Get transcript
-// button. Gumlet writes it a few minutes after processing, and only for
-// uploads that asked for subtitles; the message says which case applies.
+// button. They come from the subtitles Gumlet makes a few minutes after
+// processing; when it made none, the message gives Gumlet's own reason.
 router.get('/assets/:id/transcript', run(async req => {
   const asset = await workspaceAsset(req.params.id);
-  const url = asset.output?.transcription_word_level_timestamps;
-  if (!url) {
-    const requested = Boolean(asset.input?.transformations?.generate_subtitles || asset.input?.transformations?.transcribe);
-    const message = asset.status !== 'ready' ? 'Gumlet is still processing this media. Try again in a few minutes.'
-      : requested ? 'Gumlet is still writing the transcript. Try again in a few minutes.'
-      : 'This upload was not set up for transcription in Gumlet. Type the transcript, or reprocess the video in Gumlet with AI subtitles turned on.';
-    return { transcript: null, message };
-  }
-  const text = summaryService.convertTranscriptionToText(await summaryService.fetchTranscription(url));
-  return text ? { transcript: text } : { transcript: null, message: 'Gumlet found no speech to transcribe in this media.' };
+  const transcript = await fetchAssetTranscript(asset);
+  return transcript ? { transcript } : { transcript: null, message: missingTranscriptReason(asset) };
 }));
 router.post('/uploads', rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), run(async req => {
   const { title, size, mimeType } = req.body;

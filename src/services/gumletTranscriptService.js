@@ -2,13 +2,13 @@
 
 const { Video, Audio } = require('../../models');
 const { getGumletAsset } = require('../utils/gumlet-assets');
-const summaryService = require('./summaryService');
+const { fetchAssetTranscript } = require('../utils/gumlet-transcript');
 
 /**
  * Gumlet transcript persistence service.
  *
- * Mirrors pdfExtractService.js — fetches a transcript from Gumlet's
- * `transcription_word_level_timestamps` output and saves the plain-text
+ * Mirrors pdfExtractService.js — builds a transcript from the subtitles
+ * Gumlet made (see utils/gumlet-transcript.js) and saves the plain-text
  * form to `videos.transcript` so the RAG ingest cron can chunk + embed it.
  *
  * Why this exists: Gumlet owns the subtitle generation, but without the
@@ -45,10 +45,7 @@ async function fetchTranscriptText(externalAssetId) {
   if (!externalAssetId) return null;
   try {
     const asset = await getGumletAsset(externalAssetId);
-    const url = asset?.output?.transcription_word_level_timestamps;
-    if (!url) return null;
-    const data = await summaryService.fetchTranscription(url);
-    const text = summaryService.convertTranscriptionToText(data);
+    const text = await fetchAssetTranscript(asset);
     return text && text.length >= MIN_USEFUL_CHARS ? text : null;
   } catch (err) {
     console.warn(`[GumletTranscript] fetch failed for asset ${externalAssetId}: ${err.message}`);

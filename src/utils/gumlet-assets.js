@@ -57,4 +57,4 @@ async function getGumletAsset(assetId) {
   }
 }
 
-module.exports = { getGumletAsset, getGumletAudioAsset, selectAudioStream };
+module.exports = { getGumletAsset, getGumletAudioAsset, selectAudioStream, gumletUrl };

@@ -1,7 +1,6 @@
 const axios = require('axios');
 const { Content, Course, Module } = require('../../models');
-const { getGumletAsset } = require('../utils/gumlet-assets');
-const summaryService = require('./summaryService');
+const gumletTranscripts = require('./gumletTranscriptService');
 
 /**
  * QuizService — generate quizzes from lesson content using an LLM.
@@ -102,34 +101,21 @@ class QuizService {
   }
 
   /**
-   * Fetch the Gumlet transcription for a video/audio asset and format it as
-   * plain timestamped text. Returns null if transcription isn't available.
-   *
-   * No DB side effects — the transcript is used in-memory for quiz context
-   * only. If/when we want to populate Video.transcript, that should be a
-   * separate explicit admin action, not a quiz-generation side effect.
+   * The transcript of a video/audio lesson: the saved one when there is one,
+   * since an admin may have typed or corrected it, else Gumlet's subtitles.
+   * Null when there is neither. Nothing is saved here.
    */
-  async fetchGumletTranscript(externalAssetId) {
-    if (!externalAssetId) return null;
-    try {
-      const asset = await getGumletAsset(externalAssetId);
-      const url = asset?.output?.transcription_word_level_timestamps;
-      if (!url) return null;
-      const data = await summaryService.fetchTranscription(url);
-      const text = summaryService.convertTranscriptionToText(data);
-      return (text && text.length >= 100) ? text : null;
-    } catch (err) {
-      console.warn(`[QuizService] Gumlet transcript fetch failed for ${externalAssetId}: ${err.message}`);
-      return null;
-    }
+  async lessonTranscript(savedTranscript, externalAssetId) {
+    if (savedTranscript?.trim().length >= gumletTranscripts.MIN_USEFUL_CHARS) return savedTranscript;
+    return (await gumletTranscripts.fetchTranscriptText(externalAssetId)) || savedTranscript || null;
   }
 
   /**
    * Build the LLM input context from a lesson.
    * Summary first (always), then capped raw content as supplementary detail.
-   * For VIDEO/AUDIO we fetch the transcript LIVE from Gumlet (no reliance on
-   * the local DB column) so quizzes work for every Gumlet-backed lesson,
-   * even ones that were never passed through the summary pipeline.
+   * For VIDEO/AUDIO without a saved transcript we read Gumlet's subtitles
+   * live, so quizzes work even for lessons that were never passed through the
+   * summary pipeline.
    */
   async buildContext(contentId) {
     const content = await Content.findByPk(contentId);
@@ -148,18 +134,14 @@ class QuizService {
 
     switch (content.contentType) {
       case 'VIDEO': {
-        // Prefer Gumlet (always fresh). Fall back to local transcript column
-        // only if Gumlet has nothing (older/manually-populated videos).
-        const gumletText = await this.fetchGumletTranscript(payload.externalVideoId);
-        const transcript = gumletText || payload.transcript || null;
+        const transcript = await this.lessonTranscript(payload.transcript, payload.externalVideoId);
         if (transcript) {
           parts.push(`TRANSCRIPT (excerpt):\n${transcript.slice(0, this.rawContentCap)}`);
         }
         break;
       }
       case 'AUDIO': {
-        const gumletText = await this.fetchGumletTranscript(payload.externalAudioId);
-        const transcript = gumletText || payload.transcript || null;
+        const transcript = await this.lessonTranscript(payload.transcript, payload.externalAudioId);
         if (transcript) {
           parts.push(`TRANSCRIPT (excerpt):\n${transcript.slice(0, this.rawContentCap)}`);
         }

@@ -20,7 +20,9 @@ const {
 } = require('../../models');
 const { Op } = require('sequelize');
 const summaryService = require('./summaryService');
+const { MIN_USEFUL_CHARS } = require('./gumletTranscriptService');
 const { getGumletAsset, getGumletAudioAsset } = require('../utils/gumlet-assets');
+const { fetchAssetTranscript } = require('../utils/gumlet-transcript');
 
 function mapProgressStatus(dbStatus) {
   switch (dbStatus) {
@@ -614,11 +616,8 @@ class CourseService {
 
       const asset = await (audio ? getGumletAudioAsset : getGumletAsset)(externalId);
       const needsSummary = !video.summary || video.summary.trim().length < 50;
-      const hasTranscription = asset.output?.transcription_word_level_timestamps;
 
-      if (!audio && needsSummary && hasTranscription) {
-        this.generateSummaryInBackground(video.id, asset.output.transcription_word_level_timestamps, video.title);
-      }
+      if (!audio && needsSummary) this.generateSummaryInBackground(video, asset);
 
       return {
         success: true,
@@ -726,13 +725,17 @@ class CourseService {
     });
   }
 
-  generateSummaryInBackground(videoId, transcriptionUrl, videoTitle) {
+  /** Summarise a video from its saved transcript, or from Gumlet's subtitles. */
+  generateSummaryInBackground(video, asset) {
     setImmediate(() => {
       (async () => {
-        const summary = await summaryService.generateSummaryFromUrl(transcriptionUrl, videoTitle);
-        await Video.update({ summary }, { where: { id: videoId } });
+        const saved = video.transcript?.trim() || '';
+        const transcript = saved.length >= MIN_USEFUL_CHARS ? saved : await fetchAssetTranscript(asset);
+        if (transcript.length < MIN_USEFUL_CHARS) return;
+        const summary = await summaryService.generateSummaryFromText(transcript, video.title);
+        await Video.update({ summary }, { where: { id: video.id } });
       })().catch((err) => {
-        console.error(`[SummaryGen] Failed for video ${videoId}: ${err.message}`);
+        console.error(`[SummaryGen] Failed for video ${video.id}: ${err.message}`);
       });
     });
   }
